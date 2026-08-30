@@ -1,11 +1,6 @@
 import { getMarkets as getDreamDexMarkets } from './dreamdex.mjs';
 
-const PROVIDER_CONFIG = {
-  polymarket: {
-    source: 'Polymarket',
-    endpoint: process.env.POLYMARKET_MARKETS_URL || 'https://gamma-api.polymarket.com/markets?active=true&closed=false&limit=100'
-  }
-};
+const POLYMARKET_MARKETS_URL = process.env.POLYMARKET_MARKETS_URL || 'https://gamma-api.polymarket.com/markets';
 
 const unavailable = (source, error) => ({ source, status: 'unavailable', markets: [], error: error instanceof Error ? error.message : String(error) });
 
@@ -14,7 +9,7 @@ function normalizeDreamDex(payload) {
     source: 'DreamDEX', sourceMarketId: market.marketId || market.symbol, question: market.question,
     description: market.description || null, yesPrice: market.lastPrice == null ? null : Number(market.lastPrice), noPrice: market.lastPrice == null ? null : 1 - Number(market.lastPrice), volume: market.volume ?? null, liquidity: market.liquidity ?? null,
     status: market.statusName || 'Unavailable', expiry: market.expiry || null, tradingStart: market.tradingStart || null, intervalSec: market.intervalSec || null, resolutionTime: market.expiry || null,
-    sourceUrl: null, lastUpdated: new Date().toISOString(), execution: 'supported', symbol: market.symbol,
+    sourceUrl: null, lastUpdated: new Date().toISOString(), execution: market.execution || 'supported', symbol: market.symbol,
     dreamdex: market
   }));
 }
@@ -45,13 +40,52 @@ function normalizePolymarket(raw) {
   };
 }
 
-async function fetchExternal(config, normalize) {
-  try {
-    const response = await fetch(config.endpoint, { headers: { accept: 'application/json' } });
-    if (!response.ok) throw new Error(`${config.source} returned HTTP ${response.status}`);
-    const rows = parseJson(await response.json()).map(normalize).filter(market => market.question);
-    return { source: config.source, status: 'available', markets: rows, endpoint: config.endpoint };
-  } catch (error) { return unavailable(config.source, error); }
+function isLivePolymarket(raw) {
+  if (raw.closed || raw.active === false) return false;
+  const end = Date.parse(raw.endDateIso || raw.endDate || '');
+  if (Number.isFinite(end) && end <= Date.now()) return false;
+  return true;
+}
+
+function rotate(rows) {
+  if (rows.length <= 1) return rows;
+  const start = Math.floor(Date.now() / 900000) % rows.length;
+  return rows.slice(start).concat(rows.slice(0, start));
+}
+
+async function fetchPolymarketPage(offset) {
+  const url = new URL(POLYMARKET_MARKETS_URL);
+  if (![...url.searchParams.keys()].length) {
+    url.searchParams.set('active', 'true');
+    url.searchParams.set('closed', 'false');
+  }
+  url.searchParams.set('limit', '100');
+  url.searchParams.set('offset', String(offset));
+  url.searchParams.set('order', 'volume24hr');
+  url.searchParams.set('ascending', 'false');
+  const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
+  if (!response.ok) throw new Error(`Polymarket returned HTTP ${response.status}`);
+  return parseJson(await response.json());
+}
+
+async function fetchPolymarketMarkets() {
+  const pages = await Promise.all([0, 100, 200].map(offset => fetchPolymarketPage(offset)));
+  const seen = new Set();
+  const live = [];
+  for (const row of pages.flat()) {
+    const id = String(row.id || row.conditionId || row.slug || '');
+    if (!id || seen.has(id) || !isLivePolymarket(row)) continue;
+    seen.add(id);
+    const market = normalizePolymarket(row);
+    if (market.question) live.push(market);
+  }
+  return {
+    source: 'Polymarket',
+    status: 'available',
+    markets: rotate(live).slice(0, 120),
+    endpoint: `${POLYMARKET_MARKETS_URL}?active=true&closed=false&limit=100&order=volume24hr&offset=0,100,200`,
+    poolSize: live.length
+  };
 }
 
 function withTimeout(promise, ms, label) {
@@ -63,8 +97,8 @@ function withTimeout(promise, ms, label) {
 
 async function getProviderMarkets() {
   const results = await Promise.allSettled([
-    withTimeout(getDreamDexMarkets().then(normalizeDreamDex).then(markets => ({ source: 'DreamDEX', status: 'available', markets, endpoint: 'SomniaMarkets SDK / testnet indexer' })), 8000, 'DreamDEX'),
-    withTimeout(fetchExternal(PROVIDER_CONFIG.polymarket, normalizePolymarket), 8000, 'Polymarket')
+    withTimeout(getDreamDexMarkets().then(normalizeDreamDex).then(markets => ({ source: 'DreamDEX', status: 'available', markets, endpoint: 'Somnia indexer GraphQL catalog, paged' })), 20000, 'DreamDEX'),
+    withTimeout(fetchPolymarketMarkets(), 20000, 'Polymarket')
   ]);
   return results.map((result, index) => {
     if (result.status === 'fulfilled') return result.value;

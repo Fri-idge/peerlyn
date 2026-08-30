@@ -44,7 +44,7 @@ function renderCards() {
   const grid = $('market-grid');
   if ($('provider-status')) $('provider-status').textContent = `${markets.length} real market${markets.length === 1 ? '' : 's'} available`;
   if (!grid) return;
-  grid.innerHTML = markets.length ? markets.map(market => `<article class="market-card" data-market-key="${esc(`${market.source}:${market.sourceMarketId}`)}" role="button" tabindex="0"><div class="card-top"><span class="source-badge">${esc(market.source)}</span><span class="card-status">${esc([intervalLabel(market.intervalSec), market.status].filter(Boolean).join(' · ') || 'Unavailable')}</span></div><h3>${esc(cardTitle(market))}</h3><div class="card-outcomes"><div><span>YES</span><strong>${market.yesPrice == null ? '--' : `${(market.yesPrice * 100).toFixed(0)}¢`}</strong></div><div><span>NO</span><strong>${market.noPrice == null ? '--' : `${(market.noPrice * 100).toFixed(0)}¢`}</strong></div></div><div class="card-meta"><span>${esc(windowLabel(market))}</span><span>${esc(sourceLabel(market))}</span></div><div class="card-signal"><span>Peerlyn</span><strong>${esc(marketSignal(market))}</strong></div><button class="view-market" type="button">View market <span>→</span></button></article>`).join('') : '<div class="market-empty"><h3>No live markets are currently available.</h3><p>Peerlyn does not substitute demo markets or invented prices. Check provider status and try again.</p></div>';
+  grid.innerHTML = markets.length ? markets.map((market, index) => `<article class="market-card${index === 0 ? ' featured' : ''}" data-market-key="${esc(`${market.source}:${market.sourceMarketId}`)}" role="button" tabindex="0"><div class="card-top"><span class="source-badge">${esc(market.source)}</span><span class="card-status">${esc([intervalLabel(market.intervalSec), market.status].filter(Boolean).join(' · ') || 'Unavailable')}</span></div><h3>${esc(cardTitle(market))}</h3><div class="card-outcomes"><div><span>YES</span><strong>${market.yesPrice == null ? '--' : `${(market.yesPrice * 100).toFixed(0)}¢`}</strong></div><div><span>NO</span><strong>${market.noPrice == null ? '--' : `${(market.noPrice * 100).toFixed(0)}¢`}</strong></div></div><div class="card-meta"><span>${esc(windowLabel(market))}</span><span>${esc(sourceLabel(market))}</span></div><div class="card-signal"><span>Peerlyn</span><strong>${esc(marketSignal(market))}</strong></div><button class="view-market" type="button">View market <span>→</span></button></article>`).join('') : '<div class="market-empty"><h3>No live markets are currently available.</h3><p>Peerlyn does not substitute demo markets or invented prices. Check provider status and try again.</p></div>';
 }
 
 function setDetailVisibility(show) { $('markets').hidden = show; $('market-detail').hidden = !show; window.scrollTo({ top: 0, behavior: 'smooth' }); }
@@ -79,6 +79,17 @@ function updatePredictionPanel() {
 
 function renderIntelligence(market) {
   if (market.source !== 'DreamDEX') { $('market-signal').textContent = 'External market'; $('intelligence-concentration').textContent = 'Unavailable'; $('intelligence-counterparties').textContent = 'Unavailable'; $('intelligence-large').textContent = 'Unavailable'; $('intelligence-activity').textContent = 'Unavailable'; $('pretrade-content').innerHTML = `<div class="external-note"><strong>Informational market</strong><p>Peerlyn can show this market for comparison, but cannot trade it through DreamDEX.</p>${market.sourceUrl ? `<a href="${esc(market.sourceUrl)}" target="_blank" rel="noreferrer">Open original market ↗</a>` : ''}</div>`; return; }
+  const ownersError = state.detail?.ownersError;
+  const fillsError = state.detail?.fillsError;
+  if (ownersError) {
+    $('market-signal').textContent = 'Ownership request failed';
+    $('intelligence-concentration').textContent = 'Fetch failed';
+    $('intelligence-counterparties').textContent = 'Fetch failed';
+    $('intelligence-large').textContent = 'Fetch failed';
+    $('intelligence-activity').textContent = fillsError ? 'Fills request failed' : (state.detail?.fills?.length ? `${state.detail.fills.length} public fills` : 'No public fills indexed');
+    $('pretrade-content').innerHTML = `<p class="profile-note">Maker ownership could not be loaded: ${esc(ownersError)}. This is a fetch failure, not an unknown wallet. Peerlyn will not invent counterparties.</p>`;
+    return;
+  }
   const owners = market.dreamdex?.book?.yes?.owners || []; const totals = new Map();
   owners.forEach(order => totals.set(order.owner, (totals.get(order.owner) || 0) + Number(order.quantity || 0)));
   const makers = [...totals.entries()].sort((a, b) => b[1] - a[1]); const total = makers.reduce((sum, row) => sum + row[1], 0); const topShare = total && makers.length ? makers[0][1] / total : 0;
@@ -86,8 +97,9 @@ function renderIntelligence(market) {
   $('intelligence-concentration').textContent = !total ? 'Unknown' : `${(topShare * 100).toFixed(1)}% top maker`;
   $('intelligence-counterparties').textContent = makers.length ? String(makers.length) : 'Unknown';
   $('intelligence-large').textContent = topShare >= .25 ? 'Observed' : total ? 'Limited' : 'Unknown';
-  $('intelligence-activity').textContent = market.dreamdex?.book?.yes ? 'Live book' : 'Unavailable';
-  $('pretrade-content').innerHTML = makers.length ? `<p class="profile-note">Based on ${makers.length} observable book makers and ${state.detail.fills?.length || 0} public fills. Select a wallet to inspect available cross-market history.</p><div class="maker-list">${makers.slice(0, 5).map(([address, quantity]) => `<button class="maker-button" data-maker="${esc(address)}"><strong>${esc(short(address))}</strong><span>${number(quantity, 3)} tokens</span><span>${total ? ((quantity / total) * 100).toFixed(1) : 0}%</span></button>`).join('')}</div>` : '<p class="profile-note">The selected market has live market data, but maker ownership is not indexed yet. Peerlyn will not infer it.</p>';
+  $('intelligence-activity').textContent = fillsError ? 'Fills request failed' : market.dreamdex?.book?.yes ? 'Live book' : 'Unavailable';
+  const fillNote = fillsError ? `Fill history request failed: ${esc(fillsError)}.` : `${state.detail.fills?.length || 0} public fills.`;
+  $('pretrade-content').innerHTML = makers.length ? `<p class="profile-note">Based on ${makers.length} observable book makers. ${fillNote} Select a wallet to inspect available cross-market history.</p><div class="maker-list">${makers.slice(0, 5).map(([address, quantity]) => `<button class="maker-button" data-maker="${esc(address)}"><strong>${esc(short(address))}</strong><span>${number(quantity, 3)} tokens</span><span>${total ? ((quantity / total) * 100).toFixed(1) : 0}%</span></button>`).join('')}</div>` : `<p class="profile-note">The selected market returned no resting maker owners. ${fillNote} Peerlyn will not infer wallets.</p>`;
   $('pretrade-content').querySelectorAll('.maker-button').forEach(button => button.addEventListener('click', () => loadCounterparty(button.dataset.maker)));
 }
 
@@ -106,7 +118,11 @@ function renderAdvanced(detail) {
   const render = (id, rows, bid) => { $(id).innerHTML = (rows || []).map(row => { const count = owners.filter(owner => owner.isBid === bid && Math.abs(owner.price - Number(row[0])) < .000001).length; return `<div class="book-row"><span class="${bid ? 'bid-price' : 'ask-price'}">${(Number(row[0]) * 100).toFixed(1)}¢</span><span>${number(row[1], 3)}</span><span>${count ? `${count} maker${count === 1 ? '' : 's'}` : 'owner unknown'}</span></div>`; }).join('') || '<div class="empty-data">Order book unavailable.</div>'; };
   render('asks', book?.asks, false); render('bids', book?.bids, true);
   const prices = pricesFromDetail(detail); $('advanced-card')?.querySelector('.mid-price strong')?.replaceChildren(document.createTextNode(prices.yes == null || prices.no == null ? '--' : `${((prices.yes + (1 - prices.no)) / 2 * 100).toFixed(1)}¢`));
-  $('fills-list').innerHTML = (detail.fills || []).map(fill => { const maker = fill.info?.maker || fill.maker; const taker = fill.info?.taker || fill.taker; const hash = fill.txHash; return `<div class="advanced-fill"><span>${esc(fill.side || 'TRADE')}</span><strong>${(Number(fill.price) * 100).toFixed(1)}¢</strong><small>${number(fill.amount, 3)} · ${fill.timestamp ? new Date(fill.timestamp).toLocaleString() : 'Unknown time'}</small><small>maker ${esc(maker || 'Unknown')} · taker ${esc(taker || 'Unknown')}</small>${hash ? `<a class="tx-link" href="https://shannon-explorer.somnia.network/tx/${esc(hash)}" target="_blank" rel="noreferrer">${esc(hash.slice(0, 10)}…}</a>` : ''}</div>`; }).join('') || '<div class="empty-data">No public fills indexed.</div>';
+  if (detail.fillsError) {
+    $('fills-list').innerHTML = `<div class="empty-data">Fills request failed: ${esc(detail.fillsError)}. This is not an empty history.</div>`;
+  } else {
+    $('fills-list').innerHTML = (detail.fills || []).map(fill => { const maker = fill.maker || fill.info?.maker; const taker = fill.taker || fill.info?.taker || fill.info?.takerOrder?.owner; const hash = fill.txHash; return `<div class="advanced-fill"><span>${esc(fill.side || 'TRADE')}</span><strong>${(Number(fill.price) * 100).toFixed(1)}¢</strong><small>${number(fill.amount, 3)} · ${fill.timestamp ? new Date(fill.timestamp).toLocaleString() : 'Unknown time'}</small><small>maker ${esc(maker || 'Unknown')} · taker ${esc(taker || 'Unknown')}</small>${hash ? `<a class="tx-link" href="https://shannon-explorer.somnia.network/tx/${esc(hash)}" target="_blank" rel="noreferrer">${esc(hash.slice(0, 10))}…}</a>` : ''}</div>`; }).join('') || '<div class="empty-data">No public fills indexed.</div>';
+  }
 }
 
 function renderPolymarketFills(payload, scoped) {
@@ -115,7 +131,7 @@ function renderPolymarketFills(payload, scoped) {
   const trades = payload?.trades || [];
   if (payload?.error) { list.innerHTML = `<div class="empty-data">Polymarket fills unavailable: ${esc(payload.error)}</div>`; return; }
   if (!trades.length) { list.innerHTML = `<div class="empty-data">${scoped ? 'No public Polymarket fills indexed for this market.' : 'No public Polymarket fills returned.'}</div>`; return; }
-  list.innerHTML = `${scoped ? '' : '<p class="profile-note">Recent Polymarket public fills. These are not fills in the selected DreamDEX market.</p>'}${trades.slice(0, 8).map(fill => `<div class="advanced-fill"><span>${esc(fill.side || fill.outcome || 'TRADE')}</span><strong>${fill.price == null ? '--' : `${(Number(fill.price) * 100).toFixed(1)}¢`}</strong><small>${number(fill.size, 4)} · ${fill.timestamp ? new Date(fill.timestamp * (fill.timestamp < 1e12 ? 1000 : 1)).toLocaleString() : 'Unknown time'}</small><small>observed ${esc(fill.side || 'wallet')} ${esc(fill.wallet || 'Unknown')}</small>${fill.title ? `<small>${esc(fill.title)}</small>` : ''}${fill.transactionHash ? `<a class="tx-link" href="https://polygonscan.com/tx/${esc(fill.transactionHash)}" target="_blank" rel="noreferrer">${esc(fill.transactionHash.slice(0, 10)}…}</a>` : ''}</div>`).join('')}`;
+  list.innerHTML = `${scoped ? '' : '<p class="profile-note">Recent Polymarket public fills. These are not fills in the selected DreamDEX market.</p>'}${trades.slice(0, 8).map(fill => `<div class="advanced-fill"><span>${esc(fill.side || fill.outcome || 'TRADE')}</span><strong>${fill.price == null ? '--' : `${(Number(fill.price) * 100).toFixed(1)}¢`}</strong><small>${number(fill.size, 4)} · ${fill.timestamp ? new Date(fill.timestamp * (fill.timestamp < 1e12 ? 1000 : 1)).toLocaleString() : 'Unknown time'}</small><small>observed ${esc(fill.side || 'wallet')} ${esc(fill.wallet || 'Unknown')}</small>${fill.title ? `<small>${esc(fill.title)}</small>` : ''}${fill.transactionHash ? `<a class="tx-link" href="https://polygonscan.com/tx/${esc(fill.transactionHash)}" target="_blank" rel="noreferrer">${esc(fill.transactionHash.slice(0, 10))}…}</a>` : ''}</div>`).join('')}`;
 }
 
 async function loadPolymarketFills(conditionId) {
@@ -155,25 +171,30 @@ async function openMarket(key) {
   updatePredictionPanel();
   if (market.execution !== 'supported') { renderIntelligence(market); renderAdvanced(market); loadPolymarketFills(market.conditionId); return; }
   loadPolymarketFills();
-  try { const response = await fetch(`/api/dreamdex/market?symbol=${encodeURIComponent(market.symbol || market.sourceMarketId)}`); const payload = await response.json(); if (!response.ok) throw new Error(payload.error); state.detail = { ...market, ...payload.market, source: market.source, execution: market.execution, dreamdex: payload.market, fills: payload.fills || [] }; renderIntelligence(state.detail); renderAdvanced(state.detail); updatePredictionPanel(); } catch (error) { $('pretrade-content').innerHTML = `<div class="profile-loading">Market detail unavailable: ${esc(error.message)}</div>`; updatePredictionPanel(); }
+  try { const response = await fetch(`/api/dreamdex/market?symbol=${encodeURIComponent(market.symbol || market.sourceMarketId)}`); const payload = await response.json(); if (!response.ok) throw new Error(payload.error); state.detail = { ...market, ...payload.market, source: market.source, execution: market.execution, dreamdex: payload.market, fills: payload.fills || [], fillsError: payload.fillsError || null, ownersError: payload.ownersError || null, bookError: payload.bookError || null }; renderIntelligence(state.detail); renderAdvanced(state.detail); updatePredictionPanel(); } catch (error) { $('pretrade-content').innerHTML = `<div class="profile-loading">Market detail unavailable: ${esc(error.message)}</div>`; updatePredictionPanel(); }
 }
 
-async function loadProviders() {
+let usedBootCatalog = false;
+async function loadProviders({ force = false } = {}) {
   try {
-    let payload = window.__peerlynBoot;
-    if (!payload && window.__peerlynBootPromise) payload = await window.__peerlynBootPromise;
-    if (!payload) {
-      const response = await fetch('/api/markets', { cache: 'no-store' });
+    let payload;
+    if (!force && !usedBootCatalog && (window.__peerlynBoot || window.__peerlynBootPromise)) {
+      payload = window.__peerlynBoot || await window.__peerlynBootPromise;
+      usedBootCatalog = true;
+    } else {
+      const response = await fetch(`/api/markets?t=${Date.now()}`, { cache: 'no-store' });
       payload = await response.json();
       if (!response.ok) throw new Error(payload.error);
+      window.__peerlynBoot = payload;
+      usedBootCatalog = true;
     }
     state.providers = payload.providers || [];
     state.markets = payload.markets || state.providers.flatMap(provider => provider.markets || []);
     renderProviderNotices();
-    renderCards();
+    if (!$('market-detail') || $('market-detail').hidden) renderCards();
   } catch (error) {
     if ($('provider-status')) $('provider-status').textContent = 'Market discovery unavailable';
-    if ($('market-grid') && !$('market-grid').querySelector('.market-card')) {
+    if ($('market-grid') && !$('market-grid').querySelector('.market-card:not(.skel)')) {
       $('market-grid').innerHTML = `<div class="market-empty"><h3>No live markets are currently available.</h3><p>${esc(error.message)}</p></div>`;
     }
   }
@@ -295,3 +316,4 @@ loadProviders().then(() => {
     openMarket(key);
   }
 });
+window.setInterval(() => loadProviders({ force: true }), 30000);

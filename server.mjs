@@ -74,7 +74,13 @@ createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
     res.end(body);
   } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+    try {
+      const body = await readFile(join(root, '404.html'));
+      res.writeHead(404, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-store' });
+      res.end(body);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+    }
   }
 }).listen(port, () => console.log(`Peerlyn running at http://localhost:${port}`));

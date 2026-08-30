@@ -75,6 +75,7 @@ function serializeMarket(market, onchain, book, owners = []) {
     status: onchain?.status ?? info.status ?? null,
     statusName: onchain ? ['Listed', 'Trading', 'Locked', 'Settling', 'Resolved', 'Voided'][onchain.status] || String(onchain.status) : String(info.status || 'Indexed'),
     isTradable: onchain ? onchain.status === 1 : market.active && String(info.status).toLowerCase() === 'trading',
+    execution: market.execution || (onchain ? (onchain.status === 1 ? 'supported' : 'informational') : 'supported'),
     venueId: info.venueId,
     operatorId: info.operatorId,
     collateral: info.collateral,
@@ -104,7 +105,6 @@ async function openOrderOwners(exchange, market) {
       })));
       if (!result.hasMore) break;
       cursor = result.nextCursor;
-      if (page >= 1) break;
     }
   }
   return orders;
@@ -182,33 +182,64 @@ function expiryCode(expirySec) {
 }
 
 async function indexerQuery(query, variables) {
-  const response = await fetch(TESTNET.indexerUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, variables }) });
-  const payload = await response.json();
-  if (!response.ok || payload.errors) throw new Error(payload.errors?.[0]?.message || `Indexer HTTP ${response.status}`);
-  return payload.data;
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(TESTNET.indexerUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(12000)
+      });
+      const payload = await response.json();
+      if (!response.ok || payload.errors) throw new Error(payload.errors?.[0]?.message || `Indexer HTTP ${response.status}`);
+      return payload.data;
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }
 
-async function getMarkets() {
-  if (catalogCache.value && Date.now() - catalogCache.at < 20000) return catalogCache.value;
+const CATALOG_QUERY = `query Catalog($where: Market_bool_exp!, $limit: Int, $offset: Int) { Market(where: $where, order_by: { expiry: asc }, limit: $limit, offset: $offset) { marketId asset strike intervalSec expiry tradingStart venueId operatorId question oracleQuestion lastPrice quoteDecimals poolAddress marketAddress collateral lastTradeAt openInterest backing cumulativeQuoteVolume clobStatus } }`;
+
+async function fetchCatalogPages(where) {
+  const pageSize = 100;
+  const maxRows = 400;
+  const rows = [];
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const data = await indexerQuery(CATALOG_QUERY, { where, limit: pageSize, offset });
+    const batch = data.Market || [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return rows;
+}
+
+async function getMarkets({ fresh = false } = {}) {
+  if (!fresh && catalogCache.value && Date.now() - catalogCache.at < 12000) return catalogCache.value;
   const configured = venueFilter();
   const now = Math.floor(Date.now() / 1000);
   const where = { marketType: { _eq: 'BINARY' }, finalized: { _eq: false }, clobStatus: { _eq: 'Trading' }, expiry: { _gte: String(now) } };
-  if (configured.venueId) where.venueId = { _eq: configured.venueId };
-  if (configured.operatorId !== undefined) where.operatorId = { _eq: configured.operatorId };
-  const data = await indexerQuery(`query Catalog($where: Market_bool_exp!, $limit: Int) { Market(where: $where, order_by: { expiry: asc }, limit: $limit) { marketId asset strike intervalSec expiry tradingStart venueId operatorId question oracleQuestion lastPrice quoteDecimals poolAddress marketAddress collateral lastTradeAt openInterest backing cumulativeQuoteVolume clobStatus } }`, { where, limit: 50 });
-  const raw = data.Market || [];
+  const raw = (await fetchCatalogPages(where))
+    .filter(row => Number(row.expiry || 0) >= now && String(row.clobStatus) === 'Trading')
+    .sort((a, b) => {
+      const tradeDelta = Number(b.lastTradeAt || 0) - Number(a.lastTradeAt || 0);
+      if (tradeDelta) return tradeDelta;
+      return Number(a.expiry || 0) - Number(b.expiry || 0);
+    });
   const venue = configured.venueId || configured.operatorId !== undefined ? { ...configured, source: 'env' } : discoverVenue(raw.map(row => ({ info: { marketType: 'BINARY', venueId: row.venueId, operatorId: row.operatorId } })));
-  const rows = raw.filter(row => {
-    if (venue.venueId && String(row.venueId).toLowerCase() !== String(venue.venueId).toLowerCase()) return false;
-    if (venue.operatorId !== undefined && row.operatorId !== venue.operatorId) return false;
-    return true;
-  }).map(row => {
+  const rows = raw.map(row => {
     const strike = String(row.strike || '0').replace(/\.?0+$/, '') || '0';
     const symbol = `${String(row.asset || 'MKT').replace(/[^A-Za-z0-9.]+/g, '')}-${strike}-${expiryCode(row.expiry)}/tUSDC`;
+    const inConfiguredVenue = (!venue.venueId || String(row.venueId).toLowerCase() === String(venue.venueId).toLowerCase())
+      && (venue.operatorId === undefined || row.operatorId === venue.operatorId);
     return serializeMarket({
       symbol,
       question: row.question,
       active: true,
+      execution: inConfiguredVenue ? 'supported' : 'informational',
       info: {
         marketId: row.marketId,
         question: row.question,
@@ -249,26 +280,37 @@ function humanFills(rows, symbol, scale) {
     symbol,
     price: Number(fill.fillPrice) / scale,
     amount: Number(fill.quantity) / scale,
-    side: fill.takerIsBid == null ? fill.makerSide || undefined : fill.takerIsBid ? 'buy' : 'sell',
+    side: fill.takerIsBid == null ? fill.makerSide || fill.takerOrder?.side || undefined : fill.takerIsBid ? 'buy' : 'sell',
     txHash: fill.txHash,
     timestamp: Number(fill.timestamp) * (Number(fill.timestamp) < 1e12 ? 1000 : 1),
+    maker: fill.maker || null,
+    taker: fill.taker || fill.takerOrder?.owner || null,
     info: fill
   }));
 }
 
 async function getMarket(symbol) {
-  const catalog = await getMarkets();
-  const listed = catalog.markets.find(row => row.symbol === symbol || String(row.marketId).toLowerCase() === String(symbol).toLowerCase());
+  let catalog = await getMarkets();
+  let listed = catalog.markets.find(row => row.symbol === symbol || String(row.marketId).toLowerCase() === String(symbol).toLowerCase());
+  if (!listed) {
+    catalog = await getMarkets({ fresh: true });
+    listed = catalog.markets.find(row => row.symbol === symbol || String(row.marketId).toLowerCase() === String(symbol).toLowerCase());
+  }
   if (!listed) throw new Error(`Unknown active Event Contract market: ${symbol}`);
   const exchange = createExchange();
   const scale = 1e6;
   try {
-    const [onchain, native, owners, fillRows] = await Promise.all([
-      listed.marketId ? exchange.client.getMarketOnchain(listed.marketId).catch(() => null) : Promise.resolve(null),
-      listed.pool ? exchange.client.getBinaryOrderBook(listed.pool, { depth: 20, decimals: 6 }).catch(() => null) : Promise.resolve(null),
-      listed.pool ? openOrderOwners(exchange, { info: { poolAddress: listed.pool } }).catch(() => []) : Promise.resolve([]),
-      listed.pool ? exchange.client.getFills(listed.pool, { limit: 50 }).catch(() => []) : Promise.resolve([])
+    const settled = reason => ({ value: null, error: reason });
+    const [onchainR, nativeR, ownersR, fillsR] = await Promise.all([
+      listed.marketId ? exchange.client.getMarketOnchain(listed.marketId).then(value => ({ value, error: null })).catch(error => ({ value: null, error: error.message })) : Promise.resolve(settled(null)),
+      listed.pool ? exchange.client.getBinaryOrderBook(listed.pool, { depth: 20, decimals: 6 }).then(value => ({ value, error: null })).catch(error => ({ value: null, error: error.message })) : Promise.resolve(settled('No pool address on this catalog row')),
+      listed.pool ? openOrderOwners(exchange, { info: { poolAddress: listed.pool } }).then(value => ({ value, error: null })).catch(error => ({ value: [], error: error.message })) : Promise.resolve({ value: [], error: 'No pool address on this catalog row' }),
+      listed.pool ? exchange.client.getFills(listed.pool, { limit: 50 }).then(value => ({ value, error: null })).catch(error => ({ value: [], error: error.message })) : Promise.resolve({ value: [], error: 'No pool address on this catalog row' })
     ]);
+    const onchain = onchainR.value;
+    const native = nativeR.value;
+    const owners = ownersR.value || [];
+    const fillRows = fillsR.value || [];
     const book = native ? { bids: humanBookRows(native.yesBids, scale), asks: humanBookRows(native.yesAsks, scale), timestamp: Date.now() } : null;
     return {
       network: TESTNET,
@@ -282,7 +324,11 @@ async function getMarket(symbol) {
         yesPrice: book?.asks?.[0]?.[0] ?? listed.yesPrice,
         noPrice: book?.bids?.[0] ? 1 - book.bids[0][0] : listed.noPrice
       },
-      fills: humanFills(fillRows, listed.outcomes?.yes, scale)
+      fills: humanFills(fillRows, listed.outcomes?.yes, scale),
+      fillsError: fillsR.error,
+      ownersError: ownersR.error,
+      bookError: nativeR.error,
+      onchainError: onchainR.error
     };
   } finally { await exchange.close(); }
 }

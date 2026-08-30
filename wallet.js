@@ -9,10 +9,10 @@ const SOMNIA_TESTNET = {
 const button = document.querySelector('.wallet-button');
 const shortAddress = address => `${address.slice(0, 6)}...${address.slice(-4)}`;
 
-function setButtonTone(color = '', borderColor = '') {
+function setButtonTone(kind = '') {
   if (!button) return;
-  button.style.color = color;
-  button.style.borderColor = borderColor;
+  button.classList.remove('is-connected', 'is-error');
+  if (kind) button.classList.add(kind);
 }
 
 function setWalletState(address) {
@@ -21,21 +21,21 @@ function setWalletState(address) {
     button.dataset.address = address;
     button.textContent = shortAddress(address);
     button.title = 'Wallet connected. Click to clear the local session.';
-    setButtonTone('#b6f09a', 'rgba(182, 240, 154, .65)');
+    setButtonTone('is-connected');
     window.dispatchEvent(new CustomEvent('peerlyn:wallet', { detail: { address } }));
     return;
   }
   delete button.dataset.address;
   button.textContent = 'Connect wallet';
   button.title = 'Connect an injected wallet';
-  setButtonTone('', '');
+  setButtonTone('');
   window.dispatchEvent(new CustomEvent('peerlyn:wallet', { detail: { address: null } }));
 }
 
 function showWalletMessage(message) {
   if (!button) return;
   button.textContent = message;
-  setButtonTone('#ff9a63', 'rgba(255, 154, 99, .75)');
+  setButtonTone('is-error');
   window.setTimeout(() => setWalletState(null), 2600);
 }
 

@@ -26,7 +26,7 @@ There is **no rolling calendar window** (no "last 24 hours") in this version. Ea
 | Selected-market fill list | Up to the **50** most recent public trades for that market's YES symbol |
 | Wallet profile (fills, average size, markets traded, two-sided flag) | Up to the **100** most recent binary Event Contract fills that wallet participated in, newest first. No `since` timestamp filter. |
 | Book concentration, active counterparties, large-trader label | **Current open orders** on the selected market, not historical fills. Bid and ask sides are paged on-chain (up to 10 pages × 100 orders per side). |
-| Market catalog | Up to **50** active Event Contract markets, sorted by expiry |
+| Market catalog | Paged indexer read of currently **Trading**, unfinalized, unexpired Event Contract markets (100 per page, up to **400**). Sorted by recent `lastTradeAt`, then expiry. The catalog is refetched about every 30 seconds so new 15m/1h windows replace expired ones. |
 
 If a wallet has been active for a long time, older fills beyond the 100-trade cap are not in the profile. If a market has more than 50 recent trades, older ones are not in the fill list.
 
@@ -111,7 +111,7 @@ Never use a Polygon transaction's `from` address as the counterparty. Relayers s
 
 ## Event Contract windows
 
-DreamDEX catalogs often show several BTC or ETH cards with the same question text. Those are **different `marketId`s** (15m / 1h / 4h / 24h windows), not a duplicate-row bug. The UI labels each card with cadence and expiry so windows stay distinct. Peerlyn lists currently **active** markets; the indexer can still hold hundreds of unfinalized older windows.
+DreamDEX catalogs often show several BTC or ETH cards with the same question text. Those are **different `marketId`s** (15m / 1h / 4h / 24h windows), not a duplicate-row bug. The UI labels each card with cadence and expiry so windows stay distinct. Peerlyn lists currently **active** Trading windows only. Settled, voided, and already-expired windows are excluded from discovery. The indexer can still hold hundreds of unfinalized older windows; those stay out of the main catalog.
 
 ## Language we use on purpose
 
