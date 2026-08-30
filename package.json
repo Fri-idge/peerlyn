@@ -1,0 +1,17 @@
+{
+  "name": "peerlyn",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check wallet.js && node --check dreamdex.mjs",
+    "integration:read": "node dreamdex.mjs"
+  },
+  "dependencies": {
+    "@somnia-chain/markets-sdk": "0.28.1",
+    "dotenv": "16.4.5",
+    "viem": "2.21.0"
+  }
+}

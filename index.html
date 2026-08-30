@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0d1015" />
+  <title>Peerlyn — Prediction markets with counterparty intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar"><a class="brand" href="#markets"><span class="brand-mark"></span><span>peerlyn</span></a><nav class="main-nav" aria-label="Primary"><a href="#markets">Markets</a><a href="#predictions">My Predictions</a><a href="#intelligence">Counterparty Intelligence</a><a href="#activity">Activity</a></nav><div class="network"><span class="pulse"></span><span>Somnia testnet</span></div><div class="top-actions"><span class="sync"><span class="sync-dot"></span>Live sync</span><button class="wallet-button">Connect wallet</button></div></header>
+  <main>
+    <section class="markets-home" id="markets"><div class="section-kicker">Peerlyn prediction markets</div><h1>Make a call.<br /><em>See the market.</em></h1><p class="page-intro">Real event-contract markets, simple YES or NO predictions, and observable counterparty context before you trade.</p><div class="provider-toolbar"><div class="provider-filters" role="group" aria-label="Market source"><button class="provider-filter active" data-provider="all">All</button><button class="provider-filter" data-provider="DreamDEX">DreamDEX</button><button class="provider-filter" data-provider="Polymarket">Polymarket</button></div><span id="provider-status">Discovering live markets...</span></div><div class="provider-notices" id="provider-notices"></div><div class="market-grid" id="market-grid"><div class="market-empty">Loading real markets...</div></div>
+      <script>
+      window.__peerlynBootPromise = (async function () {
+        const grid = document.getElementById('market-grid');
+        const status = document.getElementById('provider-status');
+        const notices = document.getElementById('provider-notices');
+        try {
+          const res = await fetch('/api/markets', { cache: 'no-store' });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+          const providers = data.providers || [];
+          const markets = providers.flatMap(function (p) { return p.markets || []; });
+          const boot = { providers: providers, markets: markets };
+          window.__peerlynBoot = boot;
+          if (status) status.textContent = markets.length + ' real market' + (markets.length === 1 ? '' : 's') + ' available';
+          if (notices) notices.innerHTML = providers.filter(function (p) { return p.status !== 'available'; }).map(function (p) {
+            return '<div class="provider-notice"><strong>' + String(p.source) + ' unavailable</strong><span>' + String(p.error || 'No live data returned') + '</span></div>';
+          }).join('');
+          if (grid && !grid.querySelector('.market-card')) {
+            if (!markets.length) {
+              grid.innerHTML = '<div class="market-empty"><h3>No live markets are currently available.</h3><p>The app reached the server, but no market rows were returned.</p></div>';
+            } else {
+              grid.innerHTML = markets.map(function (m) {
+                var interval = ({ 900: '15m', 3600: '1h', 14400: '4h', 86400: '24h' })[Number(m.intervalSec)] || '';
+                var q = String(m.question || 'Question unavailable') + (interval ? ' · ' + interval : '');
+                q = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                var src = String(m.source || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+                var key = String(m.source || '') + ':' + String(m.sourceMarketId || '');
+                var yes = m.yesPrice == null ? '--' : Math.round(Number(m.yesPrice) * 100) + '¢';
+                var no = m.noPrice == null ? '--' : Math.round(Number(m.noPrice) * 100) + '¢';
+                var status = (interval ? interval + ' · ' : '') + String(m.status || '');
+                return '<article class="market-card" data-market-key="' + key.replace(/"/g, '&quot;') + '" role="button" tabindex="0"><div class="card-top"><span class="source-badge">' + src + '</span><span class="card-status">' + status.replace(/&/g, '&amp;') + '</span></div><h3>' + q + '</h3><div class="card-outcomes"><div><span>YES</span><strong>' + yes + '</strong></div><div><span>NO</span><strong>' + no + '</strong></div></div></article>';
+              }).join('');
+            }
+          }
+          return boot;
+        } catch (err) {
+          if (status) status.textContent = 'Market discovery unavailable';
+          if (grid && !grid.querySelector('.market-card')) grid.innerHTML = '<div class="market-empty"><h3>Could not load markets.</h3><p>' + String(err && err.message ? err.message : err) + '</p></div>';
+          throw err;
+        }
+      })();
+      window.openPeerlynMarket = function (key) {
+        var list = (window.__peerlynBoot && window.__peerlynBoot.markets) || [];
+        var market = list.find(function (item) { return String(item.source) + ':' + String(item.sourceMarketId) === String(key); });
+        if (!market) return false;
+        var home = document.getElementById('markets');
+        var detail = document.getElementById('market-detail');
+        if (home) home.hidden = true;
+        if (detail) { detail.hidden = false; detail.removeAttribute('hidden'); }
+        var set = function (id, text) { var el = document.getElementById(id); if (el) el.textContent = text; };
+        set('detail-source', market.source === 'DreamDEX' ? 'DreamDEX' : market.source + ' · Informational');
+        set('detail-source-badge', market.source || '');
+        set('market-question', market.question || 'Question unavailable');
+        set('market-description', market.description || '');
+        set('detail-yes-price', market.yesPrice == null ? '--' : Math.round(Number(market.yesPrice) * 100) + '¢');
+        set('detail-no-price', market.noPrice == null ? '--' : Math.round(Number(market.noPrice) * 100) + '¢');
+        window.scrollTo(0, 0);
+        return true;
+      };
+      document.getElementById('market-grid').addEventListener('click', function (event) {
+        var card = event.target.closest('.market-card');
+        if (!card) return;
+        var key = card.getAttribute('data-market-key');
+        if (!key) return;
+        event.preventDefault();
+        window.openPeerlynMarket(key);
+      });
+      document.getElementById('back-markets').addEventListener('click', function () {
+        var home = document.getElementById('markets');
+        var detail = document.getElementById('market-detail');
+        if (detail) detail.hidden = true;
+        if (home) home.hidden = false;
+        window.scrollTo(0, 0);
+      });
+      </script>
+    </section>
+
+    <section class="market-detail" id="market-detail" hidden>
+      <div class="detail-back"><button class="back-button" id="back-markets">← All markets</button><span id="detail-source">DreamDEX</span></div>
+      <div class="detail-grid">
+        <section class="question-card"><div class="source-line"><span class="source-badge" id="detail-source-badge">DreamDEX</span><span class="real-badge">Real market</span></div><h2 id="market-question">Select a market</h2><p class="detail-description" id="market-description"></p><div class="detail-meta"><span>Window <strong id="market-window">--</strong></span><span>Ends <strong id="market-expiry">--</strong></span><span>Volume <strong id="market-volume">--</strong></span><span>Liquidity <strong id="market-liquidity">--</strong></span></div></section>
+        <section class="prediction-card"><div class="section-kicker">Your prediction</div><h3>Which outcome do you think happens?</h3><div class="outcome-toggle" role="group" aria-label="Prediction outcome"><button class="outcome-button active" data-outcome="YES"><span>YES</span><strong id="detail-yes-price">--</strong></button><button class="outcome-button" data-outcome="NO"><span>NO</span><strong id="detail-no-price">--</strong></button></div><div class="trade-form"><label for="trade-amount">Amount</label><div class="amount-input"><span>tUSDC</span><input id="trade-amount" type="number" min="0" step="0.000001" placeholder="10.00" inputmode="decimal" /></div><div class="trade-quote"><div><span>Current price</span><strong id="trade-price">--</strong></div><div><span>Estimated shares</span><strong id="trade-shares">--</strong></div><div><span>Potential payout</span><strong id="trade-payout">--</strong></div><div><span>Available balance</span><strong id="trade-balance" class="balance-action">Connect wallet</strong></div></div><button class="primary-trade" id="trade-submit" type="button">Predict YES</button><div class="trade-status" id="trade-status" data-state="preview">Choose an amount to preview</div></div><p class="trade-footnote" id="trade-footnote">DreamDEX testnet execution is real and requires a connected Somnia wallet. External markets are informational only.</p></section>
+      </div>
+      <section class="intelligence-card" id="intelligence"><div class="intelligence-summary"><div><div class="section-kicker">Peerlyn intelligence</div><h3>Understand who is trading this market.</h3><p>Labels describe <strong>observed</strong> public fills and indexed book owners. They are not a legal identity and not a verdict.</p></div><span class="signal" id="market-signal">Unavailable</span></div><div class="intelligence-stats"><div><span>Counterparty concentration</span><strong id="intelligence-concentration">Unavailable</strong></div><div><span>Active counterparties</span><strong id="intelligence-counterparties">Unavailable</strong></div><div><span>Large trader activity</span><strong id="intelligence-large">Unavailable</strong></div><div><span>Recent activity</span><strong id="intelligence-activity">Unavailable</strong></div></div><aside class="methodology-note" aria-label="How observed patterns are computed"><div class="section-kicker">How labels are computed</div><p><strong>Observed</strong> means public fills and on-chain resting orders returned by the DreamDEX indexer. Missing fields stay unknown. A failed fetch is not treated as unknown.</p><p>Below 5 public fills a wallet stays <strong>Insufficient history</strong>. At 5 or more, Peerlyn shows <strong>Observed public activity</strong>, or <strong>Observed on YES and NO</strong> if maker fills appear on both outcomes. This is not a verdict.</p><a href="/docs/methodology.md">Full methodology</a></aside><div id="pretrade-content"><div class="empty-data">Select a market to load available public counterparty data.</div></div></section>
+      <details class="advanced-card"><summary>Advanced market details <span>DreamDEX order book, fills, and technical data</span></summary><div class="advanced-grid"><section><div class="book-toolbar"><span>Order book</span><span class="toolbar-note">YES probability lens</span></div><div class="book-labels"><span>PRICE</span><span>SIZE</span><span>COUNTERPARTIES</span></div><div id="asks"></div><div class="mid-price"><strong>--</strong><span>YES midpoint</span></div><div id="bids"></div></section><section><div class="section-kicker">DreamDEX public fills</div><div class="fills-list" id="fills-list"></div></section></div></details>
+      <section class="secondary-source-card" id="polymarket-fills-card"><div class="section-kicker">Secondary source · not DreamDEX-native</div><h3>Polymarket public fills</h3><p>Informational comparison only. Peerlyn does not execute these fills. Each row is an observed public wallet and side — not a maker/taker verdict. That wallet may be the order signer rather than the funded wallet in Safe/deposit-wallet flows.</p><div class="fills-list" id="polymarket-fills-list"><div class="empty-data">Loading Polymarket public fills...</div></div></section>
+    </section>
+
+    <section class="predictions-section" id="predictions"><div class="section-kicker">My predictions</div><h2>Track your live exposure.</h2><div id="user-panel" class="user-panel"><p class="profile-note">Connect a Somnia testnet wallet to load real balances, open orders, and outcome holdings.</p></div></section>
+    <section class="activity-section" id="activity"><div class="activity-heading"><div><div class="section-kicker">Activity</div><h2>Real market activity.</h2></div><button class="ghost-button" id="refresh">Refresh</button></div><aside class="posttrade-pane" id="posttrade-content"><p class="profile-note">Your confirmed DreamDEX activity will appear here.</p></aside></section>
+  </main>
+  <footer><span class="brand footer-brand"><span class="brand-mark"></span><span>peerlyn</span></span><span>DreamDEX Event Contracts on Somnia testnet</span><span>Trade with more context.</span></footer>
+  <script src="/app.js"></script>
+  <script src="/wallet.js"></script>
+  <script src="/dreamdex-ui.js"></script>
+</body>
+</html>
