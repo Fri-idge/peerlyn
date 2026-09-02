@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check wallet.js && node --check dreamdex.mjs",
-    "integration:read": "node dreamdex.mjs"
+    "check": "node --check server.mjs && node --check wallet.js && node --check dreamdex.mjs && node --check providers.mjs && node --check polygon.mjs && node --check scripts/verify-fills.mjs",
+    "integration:read": "node dreamdex.mjs",
+    "verify:fills": "node scripts/verify-fills.mjs"
   },
   "dependencies": {
     "@somnia-chain/markets-sdk": "0.28.1",

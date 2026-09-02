@@ -125,13 +125,23 @@ function renderAdvanced(detail) {
   }
 }
 
+function polymarketRoleLine(fill) {
+  if (fill.roleSource !== 'onchain' || !fill.walletRole) return `<small>observed wallet ${esc(fill.wallet || 'Unknown')} · role unresolved${fill.roleNote ? ` (${esc(fill.roleNote)})` : ''}</small>`;
+  if (fill.walletRole === 'taker') {
+    const counter = fill.maker ? `maker ${esc(fill.maker)}` : `${fill.makers?.length || fill.fillCount || 0} makers`;
+    return `<small>taker ${esc(fill.taker)} · vs ${counter}</small>`;
+  }
+  return `<small>maker ${esc(fill.maker)} · taker ${esc(fill.taker)}</small>`;
+}
+
 function renderPolymarketFills(payload, scoped) {
   const list = $('polymarket-fills-list');
   if (!list) return;
   const trades = payload?.trades || [];
   if (payload?.error) { list.innerHTML = `<div class="empty-data">Polymarket fills unavailable: ${esc(payload.error)}</div>`; return; }
   if (!trades.length) { list.innerHTML = `<div class="empty-data">${scoped ? 'No public Polymarket fills indexed for this market.' : 'No public Polymarket fills returned.'}</div>`; return; }
-  list.innerHTML = `${scoped ? '' : '<p class="profile-note">Recent Polymarket public fills. These are not fills in the selected DreamDEX market.</p>'}${trades.slice(0, 8).map(fill => `<div class="advanced-fill"><span>${esc(fill.side || fill.outcome || 'TRADE')}</span><strong>${fill.price == null ? '--' : `${(Number(fill.price) * 100).toFixed(1)}¢`}</strong><small>${number(fill.size, 4)} · ${fill.timestamp ? new Date(fill.timestamp * (fill.timestamp < 1e12 ? 1000 : 1)).toLocaleString() : 'Unknown time'}</small><small>observed ${esc(fill.side || 'wallet')} ${esc(fill.wallet || 'Unknown')}</small>${fill.title ? `<small>${esc(fill.title)}</small>` : ''}${fill.transactionHash ? `<a class="tx-link" href="https://polygonscan.com/tx/${esc(fill.transactionHash)}" target="_blank" rel="noreferrer">${esc(fill.transactionHash.slice(0, 10))}…}</a>` : ''}</div>`).join('')}`;
+  const note = `<p class="profile-note">${scoped ? '' : 'Recent Polymarket public fills. These are not fills in the selected DreamDEX market. '}Maker/taker roles come from on-chain OrderFilled logs (${esc(payload.roleSource || 'unresolved')}), not from BUY/SELL. Observed wallets may be order signers rather than funders.</p>`;
+  list.innerHTML = `${note}${trades.slice(0, 8).map(fill => `<div class="advanced-fill"><span>${esc(fill.side || fill.outcome || 'TRADE')}</span><strong>${fill.price == null ? '--' : `${(Number(fill.price) * 100).toFixed(1)}¢`}</strong><small>${number(fill.size, 4)} · ${fill.timestamp ? new Date(fill.timestamp * (fill.timestamp < 1e12 ? 1000 : 1)).toLocaleString() : 'Unknown time'}</small>${polymarketRoleLine(fill)}${fill.roleNote && fill.roleSource === 'onchain' ? `<small>${esc(fill.roleNote)}</small>` : ''}${fill.title ? `<small>${esc(fill.title)}</small>` : ''}${fill.transactionHash ? `<a class="tx-link" href="https://polygonscan.com/tx/${esc(fill.transactionHash)}" target="_blank" rel="noreferrer">${esc(fill.transactionHash.slice(0, 10))}…</a>` : ''}</div>`).join('')}`;
 }
 
 async function loadPolymarketFills(conditionId) {
