@@ -207,6 +207,7 @@ Peerlyn must clearly distinguish:
 - Secrets remain outside source control.
 - Before any demo or submission, at least 3 displayed DreamDEX fills (maker address, taker address, price, size) are manually cross-checked against https://shannon-explorer.somnia.network and confirmed to match exactly. Any discrepancy is treated as a data pipeline bug and blocks submission.
 - Before any demo or submission, at least one wallet shown as unindexed/unknown is confirmed to genuinely have no matching on-chain history on the explorer, not a silent fetch failure.
+- Before any demo or submission, at least 3 displayed Polymarket fills (maker address, taker address, price, size) are cross-checked against https://polygonscan.com using `POLYGONSCAN_API_KEY` and confirmed to match the `OrderFilled` logs exactly. Maker/taker roles must come from those on-chain logs, never from the BUY/SELL field. `node scripts/verify-fills.mjs` performs this check and exits non-zero on any mismatch; a fallback to a public RPC instead of Polygonscan is reported and does not satisfy this criterion. Any discrepancy is treated as a data pipeline bug and blocks submission.
 
 ## 13. Local Setup and Funding
 

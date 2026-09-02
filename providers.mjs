@@ -1,4 +1,5 @@
 import { getMarkets as getDreamDexMarkets } from './dreamdex.mjs';
+import { getPolygonReceipt, decodeOrderFilled } from './polygon.mjs';
 
 const POLYMARKET_MARKETS_URL = process.env.POLYMARKET_MARKETS_URL || 'https://gamma-api.polymarket.com/markets';
 
@@ -110,35 +111,84 @@ function normalizePolymarketTrade(raw) {
   return {
     source: 'Polymarket',
     role: 'secondary',
-    wallet: raw.proxyWallet || null,
+    wallet: raw.proxyWallet ? String(raw.proxyWallet).toLowerCase() : null,
     side: raw.side || null,
     price: raw.price == null ? null : Number(raw.price),
     size: raw.size == null ? null : Number(raw.size),
     outcome: raw.outcome || null,
     title: raw.title || null,
     timestamp: raw.timestamp == null ? null : Number(raw.timestamp),
-    transactionHash: raw.transactionHash || null,
+    transactionHash: raw.transactionHash ? String(raw.transactionHash).toLowerCase() : null,
     conditionId: raw.conditionId || null
   };
 }
 
-function pairPolymarketTrades(trades) {
-  // Keep one row per public trade. BUY vs SELL does not mean taker vs maker —
-  // an aggressive sell is still a taker. Do not invent maker/taker labels.
-  return trades.map(trade => ({
-    source: 'Polymarket',
-    role: 'secondary',
-    transactionHash: trade.transactionHash,
-    price: trade.price,
-    size: trade.size,
-    outcome: trade.outcome,
-    title: trade.title,
-    timestamp: trade.timestamp,
-    side: trade.side,
-    wallet: trade.wallet,
-    maker: null,
-    taker: null
-  }));
+const eqAddr = (a, b) => Boolean(a) && Boolean(b) && String(a).toLowerCase() === String(b).toLowerCase();
+const near = (a, b, tol) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= tol;
+
+// The data API returns one row per participant with no maker/taker field.
+// BUY vs SELL does not mean taker vs maker (an aggressive sell is still a
+// taker), so roles come only from the CTF Exchange OrderFilled logs on the
+// Polygon receipt. The exchange emits one log per maker order matched
+// (maker = resting order, taker = aggressor) plus one aggregate log for the
+// taker order whose `taker` field is the exchange operator, not a trader.
+function resolveRoles(rows, decoded) {
+  const wallets = new Set(rows.map(row => row.wallet).filter(Boolean));
+  const takerCandidates = decoded.map(log => log.taker).filter(addr => wallets.has(addr));
+  const taker = takerCandidates.length ? takerCandidates[0] : null;
+  const makerLogs = taker ? decoded.filter(log => eqAddr(log.taker, taker)) : [];
+  const aggregate = taker ? decoded.find(log => eqAddr(log.maker, taker) && !wallets.has(log.taker)) : null;
+  return rows.map(row => {
+    if (!row.wallet || !taker) return { ...row, walletRole: null, maker: null, taker: null, roleSource: 'unresolved', roleNote: 'OrderFilled logs did not include this wallet' };
+    if (eqAddr(row.wallet, taker)) {
+      const makers = makerLogs.map(log => log.maker);
+      return {
+        ...row,
+        walletRole: 'taker',
+        taker,
+        maker: makers.length === 1 ? makers[0] : null,
+        makers,
+        fillCount: makerLogs.length,
+        onchain: aggregate ? { price: aggregate.price, size: aggregate.size } : null,
+        roleSource: 'onchain',
+        roleNote: makers.length > 1 ? `Aggressor row: API price/size are the VWAP across ${makers.length} maker fills.` : null
+      };
+    }
+    const hit = makerLogs.find(log => eqAddr(log.maker, row.wallet) && near(log.size, row.size, 0.01) && near(log.price, row.price, 0.001))
+      || makerLogs.find(log => eqAddr(log.maker, row.wallet));
+    if (!hit) return { ...row, walletRole: null, maker: null, taker: null, roleSource: 'unresolved', roleNote: 'Wallet not present as maker or taker in OrderFilled logs' };
+    return { ...row, walletRole: 'maker', maker: row.wallet, taker, fillCount: 1, onchain: { price: hit.price, size: hit.size }, roleSource: 'onchain', roleNote: null };
+  });
+}
+
+async function attachPolymarketRoles(trades, { maxReceipts = 8 } = {}) {
+  const byTx = new Map();
+  for (const trade of trades) {
+    if (!trade.transactionHash) continue;
+    if (!byTx.has(trade.transactionHash)) byTx.set(trade.transactionHash, []);
+    byTx.get(trade.transactionHash).push(trade);
+  }
+  const hashes = [...byTx.keys()].slice(0, maxReceipts);
+  const receipts = new Map(await Promise.all(hashes.map(async hash => [hash, await getPolygonReceipt(hash)])));
+  const out = [];
+  let receiptProvider = null;
+  const receiptErrors = [];
+  for (const [hash, rows] of byTx) {
+    const lookup = receipts.get(hash);
+    if (!lookup) {
+      out.push(...rows.map(row => ({ ...row, walletRole: null, maker: null, taker: null, roleSource: 'unresolved', roleNote: 'Receipt not fetched (per-request receipt cap reached)' })));
+      continue;
+    }
+    receiptProvider = receiptProvider || lookup.provider;
+    if (!lookup.receipt) {
+      receiptErrors.push(`${hash.slice(0, 10)}: ${lookup.error}`);
+      out.push(...rows.map(row => ({ ...row, walletRole: null, maker: null, taker: null, roleSource: 'unresolved', roleNote: `Polygon receipt unavailable: ${lookup.error}` })));
+      continue;
+    }
+    out.push(...resolveRoles(rows, decodeOrderFilled(lookup.receipt)));
+  }
+  out.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  return { trades: out, receiptProvider, receiptErrors };
 }
 
 async function getPolymarketTrades({ conditionId, limit = 20 } = {}) {
@@ -147,17 +197,20 @@ async function getPolymarketTrades({ conditionId, limit = 20 } = {}) {
   url.searchParams.set('limit', String(Math.min(Number(limit) || 20, 50)));
   url.searchParams.set('takerOnly', 'false');
   if (conditionId) url.searchParams.set('market', conditionId);
-  const response = await fetch(url, { headers: { accept: 'application/json' } });
+  const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) });
   if (!response.ok) throw new Error(`Polymarket trades returned HTTP ${response.status}`);
   const raw = await response.json();
-  const trades = (Array.isArray(raw) ? raw : []).map(normalizePolymarketTrade).filter(trade => trade.wallet || trade.transactionHash);
+  const normalized = (Array.isArray(raw) ? raw : []).map(normalizePolymarketTrade).filter(trade => trade.wallet || trade.transactionHash);
+  const { trades, receiptProvider, receiptErrors } = await attachPolymarketRoles(normalized);
   return {
     source: 'Polymarket',
     role: 'secondary',
     endpoint: url.toString(),
-    limitation: 'The observed wallet may be the order signer rather than the funded wallet in Safe/deposit-wallet flows. Peerlyn does not disambiguate signer vs funder.',
-    trades: pairPolymarketTrades(trades)
+    roleSource: receiptProvider ? `Polygon OrderFilled logs via ${receiptProvider}` : 'unresolved',
+    receiptErrors,
+    limitation: 'Roles come from on-chain OrderFilled logs, not from BUY/SELL. The observed wallet may be the order signer rather than the funded wallet in Safe/deposit-wallet flows. Peerlyn does not disambiguate signer vs funder.',
+    trades
   };
 }
 
-export { getProviderMarkets, getPolymarketTrades, normalizeDreamDex, normalizePolymarket };
+export { getProviderMarkets, getPolymarketTrades, attachPolymarketRoles, normalizeDreamDex, normalizePolymarket };
